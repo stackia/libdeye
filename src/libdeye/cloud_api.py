@@ -2,11 +2,12 @@
 
 from collections.abc import Callable
 from enum import IntEnum
+from http import HTTPStatus
 import random
 import time
 from typing import Any, NotRequired, TypedDict, cast
 
-from aiohttp import ClientSession
+from aiohttp import ClientResponse, ClientSession
 from aiohttp.client_exceptions import ClientError
 import jwt
 
@@ -23,7 +24,11 @@ class DeyeCloudApiInvalidAuthError(Exception):
 
 
 class DeyeCloudApiCannotConnectError(Exception):
-    """Error to indicate we cannot connect."""
+    """The cloud request failed.
+
+    For HTTP 429, the chained aiohttp ClientResponseError carries the
+    response status and headers, including Retry-After when present.
+    """
 
 
 class DeyeIotPlatform(IntEnum):
@@ -63,6 +68,13 @@ class DeyeApiResponseEnvelope(TypedDict):
 
     meta: DeyeApiResponseEnvelopeMeta
     data: Any
+
+
+async def _read_response(response: ClientResponse) -> DeyeApiResponseEnvelope:
+    """Handle HTTP rate limits before decoding a possible API auth error."""
+    if response.status == HTTPStatus.TOO_MANY_REQUESTS:
+        response.raise_for_status()
+    return cast(DeyeApiResponseEnvelope, await response.json())
 
 
 def ensure_valid_response_code(result: DeyeApiResponseEnvelope) -> None:
@@ -291,7 +303,7 @@ class DeyeCloudApi:
                     "password": self._password,
                 },
             )
-            result: DeyeApiResponseEnvelope = await response.json()
+            result = await _read_response(response)
         except ClientError as err:
             raise DeyeCloudApiCannotConnectError from err
 
@@ -325,7 +337,7 @@ class DeyeCloudApi:
                 f"{DEYE_API_END_USER_ENDPOINT}/refreshToken/",
                 json={"token": self.auth_token},
             )
-            result: DeyeApiResponseEnvelope = await response.json()
+            result = await _read_response(response)
         except ClientError as err:
             raise DeyeCloudApiCannotConnectError from err
 
@@ -379,7 +391,7 @@ class DeyeCloudApi:
             else:
                 raise ValueError(f"Unsupported HTTP method: {method}")
 
-            result: DeyeApiResponseEnvelope = await response.json()
+            result = await _read_response(response)
         except ClientError as err:
             raise DeyeCloudApiCannotConnectError from err
 

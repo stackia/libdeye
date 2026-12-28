@@ -5,12 +5,13 @@ import re
 import time
 from unittest.mock import MagicMock, patch
 
-from aiohttp import ClientError, ClientSession
+from aiohttp import ClientError, ClientResponseError, ClientSession
 from aioresponses import aioresponses
 import jwt
 import pytest
 import pytest_asyncio
 
+from libdeye.client import DeyeClient
 from libdeye.cloud_api import (
     DeyeApiResponseEnvelope,
     DeyeCloudApi,
@@ -51,6 +52,17 @@ def mock_auth_token() -> str:
         "exp": exp_time,
     }
     return jwt.encode(payload, "secret", algorithm="HS256")
+
+
+def _assert_http_429(
+    error: DeyeCloudApiCannotConnectError, retry_after: str | None = None
+) -> None:
+    """Check the HTTP metadata available to callers handling a rate limit."""
+    cause = error.__cause__
+    assert isinstance(cause, ClientResponseError)
+    assert cause.status == 429
+    assert cause.headers is not None
+    assert cause.headers.get("Retry-After") == retry_after
 
 
 def test_auth_token_setter_valid(mock_auth_token: str) -> None:
@@ -111,23 +123,42 @@ async def test_authenticate_success(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("status", "code"), [(200, 1), (401, 1), (200, 429)])
 async def test_authenticate_invalid_credentials(
-    api_client: DeyeCloudApi, mock_aioresponse: aioresponses
+    api_client: DeyeCloudApi, mock_aioresponse: aioresponses, status: int, code: int
 ) -> None:
-    """Test authentication with invalid credentials."""
+    """A nonzero API code keeps its auth semantics, even if it looks like HTTP 429."""
     mock_response = {
-        "meta": {"code": 1, "message": "Invalid credentials"},
+        "meta": {"code": code, "message": "Invalid credentials"},
         "data": None,
     }
 
     mock_aioresponse.post(
         f"{DEYE_API_END_USER_ENDPOINT}/login/",
-        status=200,
+        status=status,
         payload=mock_response,
     )
 
     with pytest.raises(DeyeCloudApiInvalidAuthError):
         await api_client.authenticate()
+
+
+@pytest.mark.asyncio
+async def test_authenticate_http_429(
+    api_client: DeyeCloudApi, mock_aioresponse: aioresponses, mock_auth_token: str
+) -> None:
+    """An HTTP 429 takes precedence even over a synthetic success envelope."""
+    mock_aioresponse.post(
+        f"{DEYE_API_END_USER_ENDPOINT}/login/",
+        status=429,
+        payload={"meta": {"code": 0}, "data": {"token": mock_auth_token}},
+    )
+
+    with pytest.raises(DeyeCloudApiCannotConnectError) as exc:
+        await api_client.authenticate()
+
+    _assert_http_429(exc.value)
+    assert api_client.auth_token is None
 
 
 @pytest.mark.asyncio
@@ -320,6 +351,27 @@ async def test_refresh_token_invalid_auth(
 
 
 @pytest.mark.asyncio
+async def test_refresh_token_http_429_does_not_retry_login(
+    api_client: DeyeCloudApi, mock_aioresponse: aioresponses, mock_auth_token: str
+) -> None:
+    """A rate-limited refresh must skip the invalid-token fallback."""
+    api_client.auth_token = mock_auth_token
+    mock_aioresponse.post(
+        f"{DEYE_API_END_USER_ENDPOINT}/refreshToken/",
+        status=429,
+        headers={"Retry-After": "90"},
+        payload={"meta": {"code": 1, "message": "Invalid token"}, "data": None},
+    )
+
+    with pytest.raises(DeyeCloudApiCannotConnectError) as exc:
+        await api_client.refresh_token_if_near_expiry(force=True)
+
+    mock_aioresponse.assert_called_once()
+    _assert_http_429(exc.value, "90")
+    assert api_client.auth_token == mock_auth_token
+
+
+@pytest.mark.asyncio
 async def test_make_authenticated_request(
     api_client: DeyeCloudApi, mock_aioresponse: aioresponses, mock_auth_token: str
 ) -> None:
@@ -376,7 +428,7 @@ async def test_make_authenticated_request_invalid_method(
 async def test_get_device_list(
     api_client: DeyeCloudApi, mock_aioresponse: aioresponses, mock_auth_token: str
 ) -> None:
-    """Test getting the device list."""
+    """A successful device list remains usable even with a Retry-After header."""
     api_client.auth_token = mock_auth_token
 
     # Mock the refresh token endpoint to avoid authentication errors
@@ -422,12 +474,48 @@ async def test_get_device_list(
     mock_aioresponse.get(
         f"{DEYE_API_END_USER_ENDPOINT}/deviceList/?app=new",
         status=200,
+        headers={"Retry-After": "120"},
         payload=mock_response,
     )
 
     result = await api_client.get_device_list()
 
     assert result == mock_devices
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("content_type", "retry_after"),
+    [
+        ("text/plain", "120"),
+        ("text/plain", None),
+        ("application/json", "Wed, 21 Oct 2015 07:28:00 GMT"),
+    ],
+)
+async def test_list_devices_http_429(
+    api_client: DeyeCloudApi,
+    mock_aioresponse: aioresponses,
+    content_type: str,
+    retry_after: str | None,
+) -> None:
+    """Preserve HTTP 429 metadata for non-JSON bodies, even if mislabeled."""
+    api_client.auth_token = jwt.encode(
+        {"enduserid": "test_user_id", "exp": int(time.time()) + 172800},
+        "secret",
+        algorithm="HS256",
+    )
+    mock_aioresponse.get(
+        f"{DEYE_API_END_USER_ENDPOINT}/deviceList/?app=new",
+        status=429,
+        body="Too many requests",
+        content_type=content_type,
+        headers={"retry-after": retry_after} if retry_after else {},
+    )
+
+    with pytest.raises(DeyeCloudApiCannotConnectError) as exc:
+        await DeyeClient(api_client).list_devices()
+
+    _assert_http_429(exc.value, retry_after)
 
 
 @pytest.mark.asyncio
