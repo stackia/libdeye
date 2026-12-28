@@ -5,6 +5,24 @@ Changelog
 Unreleased
 ==========
 
+Version 3.1.0
+=============
+
+- Add experimental international Deye Home support to the library and CLI
+  (`#89 <https://github.com/stackia/libdeye/pull/89>`_). Use the registered
+  email with ``region=DeyeRegion.INTERNATIONAL`` or ``--region international``.
+  China (Deye Smart) remains the default. Both regions support an optional
+  stable client ID override.
+- The account owner confirmed that login, forced token refresh and device
+  listing succeeded on a live international account with zero devices.
+  Real-device MQTT, model compatibility (including A10) and control remain
+  unverified for Deye Home.
+- Handle HTTP 429 before decoding the response body on login, token refresh
+  and authenticated requests (`#88 <https://github.com/stackia/libdeye/pull/88>`_).
+  The cause of ``DeyeCloudApiCannotConnectError`` preserves the HTTP status
+  and any ``Retry-After`` header. A rate-limited refresh keeps the existing
+  token and skips password login.
+
 Version 3.0.4
 =============
 
