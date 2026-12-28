@@ -9,6 +9,7 @@ from unittest.mock import ANY, AsyncMock, MagicMock, patch
 import aiohttp
 import pytest
 
+from libdeye import DeyeRegion
 from libdeye.cli import (
     CONFIG_ENV_KEYS,
     authenticate,
@@ -171,7 +172,12 @@ async def test_authenticate_with_username_password() -> None:
         await authenticate(mock_session, "test_user", "test_password")
 
         mock_api_class.assert_called_once_with(
-            mock_session, "test_user", "test_password", None
+            mock_session,
+            "test_user",
+            "test_password",
+            None,
+            region=DeyeRegion.CHINA,
+            client_id=None,
         )
         mock_api.authenticate.assert_called_once()
 
@@ -186,7 +192,12 @@ async def test_authenticate_with_token() -> None:
         await authenticate(mock_session, "test_user", "test_password", "test_token")
 
         mock_api_class.assert_called_once_with(
-            mock_session, "test_user", "test_password", "test_token"
+            mock_session,
+            "test_user",
+            "test_password",
+            "test_token",
+            region=DeyeRegion.CHINA,
+            client_id=None,
         )
         mock_api.authenticate.assert_not_called()
 
@@ -1091,7 +1102,9 @@ async def test_run_cli_classic_mqtt_command() -> None:
         with patch("libdeye.cli.get_classic_mqtt_info") as mock_get_classic_mqtt_info:
             await run_cli(mock_args, "test_user", "test_password", None, None)
 
-    mock_authenticate.assert_called_once_with(ANY, "test_user", "test_password", None)
+    mock_authenticate.assert_called_once_with(
+        ANY, "test_user", "test_password", None, region=DeyeRegion.CHINA, client_id=None
+    )
     mock_get_classic_mqtt_info.assert_called_once_with(mock_api)
 
 
@@ -1108,7 +1121,9 @@ async def test_run_cli_fog_mqtt_command() -> None:
         with patch("libdeye.cli.get_fog_mqtt_info") as mock_get_fog_mqtt_info:
             await run_cli(mock_args, "test_user", "test_password", None, None)
 
-    mock_authenticate.assert_called_once_with(ANY, "test_user", "test_password", None)
+    mock_authenticate.assert_called_once_with(
+        ANY, "test_user", "test_password", None, region=DeyeRegion.CHINA, client_id=None
+    )
     mock_get_fog_mqtt_info.assert_called_once_with(mock_api)
 
 
@@ -1125,7 +1140,9 @@ async def test_run_cli_token_command() -> None:
         with patch("libdeye.cli.print_auth_token") as mock_print_auth_token:
             await run_cli(mock_args, "test_user", "test_password", None, None)
 
-    mock_authenticate.assert_called_once_with(ANY, "test_user", "test_password", None)
+    mock_authenticate.assert_called_once_with(
+        ANY, "test_user", "test_password", None, region=DeyeRegion.CHINA, client_id=None
+    )
     mock_print_auth_token.assert_called_once_with(mock_api)
 
 
@@ -1143,6 +1160,11 @@ async def test_run_cli_refresh_command() -> None:
             await run_cli(mock_args, "test_user", "test_password", "test_token", None)
 
     mock_authenticate.assert_called_once_with(
-        ANY, "test_user", "test_password", "test_token"
+        ANY,
+        "test_user",
+        "test_password",
+        "test_token",
+        region=DeyeRegion.CHINA,
+        client_id=None,
     )
     mock_refresh_token.assert_called_once_with(mock_api)

@@ -22,7 +22,7 @@ libdeye
     A Python library to connect to `Deye 德业 <https://deye.com/>`_ Cloud and control Deye dehumidifier devices.
 
 
-Supported devices:
+Supported devices for China (Deye Smart):
 
 * DYD-B12A3
 * DYD-D50A3
@@ -66,6 +66,46 @@ Supported devices:
 * DY-C65DZ/A
 
 For devices not in the above list, consider `adding your own definitions here <https://github.com/stackia/libdeye/blob/master/src/libdeye/const.py>`_.
+
+---------------
+Account regions
+---------------
+
+China (Deye Smart) remains the default. For an international **Deye Home**
+account, use the registered email as the username and select
+``--region international`` before the CLI command or set
+``DEYE_REGION=international``. Keep credentials and tokens separate for
+each region. With credentials already set for Deye Home, run
+``deye-cli --region international devices``.
+
+Both ``DeyeCloudApi`` and ``DeyeClient.from_credentials`` accept the same
+keyword-only region and optional ``client_id`` override.
+
+.. code-block:: python
+
+    from libdeye import DeyeClient, DeyeRegion
+
+    client = DeyeClient.from_credentials(
+        session, email, password, region=DeyeRegion.INTERNATIONAL
+    )
+    await client.authenticate()
+    devices = await client.list_devices()
+
+Deye Home support is experimental. A user reported a successful live
+login, forced token refresh and device list request on an international
+account with zero devices. MQTT, device mapping (including A10) and
+control remain unverified with real international devices.
+
+The app caches a push client ID. The library defaults to its existing
+stable ID for both regions. Override it with ``client_id``, ``--client-id``
+or ``DEYE_CLIENT_ID`` if necessary.
+
+For an authorized read-only check from the source checkout, run
+``uv run --locked python -m scripts.smoke_international`` in a terminal.
+Enter the email and password at the hidden prompts. This ignores stored
+credentials and tokens, forces a refresh without password fallback, then
+requests the device list. Zero devices is a valid result. It prints no
+credentials or device details and never connects to MQTT or sends commands.
 
 -----------------
 Command Line Tool

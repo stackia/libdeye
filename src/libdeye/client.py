@@ -6,6 +6,7 @@ from typing import cast
 
 from aiohttp import ClientSession
 
+from .backend import DeyeRegion
 from .cloud_api import (
     DeyeApiResponseDeviceInfo,
     DeyeApiResponseFogPlatformDeviceProperties,
@@ -50,10 +51,20 @@ class DeyeClient:
         password: str,
         auth_token: str | None = None,
         tls_context: SSLContext | None = None,
+        *,
+        region: DeyeRegion = DeyeRegion.CHINA,
+        client_id: str | None = None,
     ) -> DeyeClient:
-        """Create a client from Deye Cloud credentials."""
+        """Create a regional client. Use the account email for Deye Home."""
         return cls(
-            DeyeCloudApi(session, username, password, auth_token),
+            DeyeCloudApi(
+                session,
+                username,
+                password,
+                auth_token,
+                region=region,
+                client_id=client_id,
+            ),
             tls_context,
         )
 

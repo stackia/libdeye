@@ -2,6 +2,7 @@
 
 from importlib.metadata import PackageNotFoundError, version
 
+from .backend import DeyeRegion
 from .client import DeyeClient, DeyeDevice
 from .cloud_api import (
     DeyeCloudApi,
@@ -36,6 +37,7 @@ __all__ = [
     "DeyeDeviceTransport",
     "DeyeFanSpeed",
     "DeyeIotPlatform",
+    "DeyeRegion",
     "get_product_feature_config",
     "transport_for_device",
 ]
