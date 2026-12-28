@@ -13,12 +13,15 @@ from typing import cast
 
 import aiohttp
 
+from .backend import DeyeRegion
 from .client import DeyeClient
 from .cloud_api import DeyeCloudApi, DeyeIotPlatform, transport_for_device
 from .const import DeyeDeviceMode, DeyeFanSpeed
 from .device_state import DeyeDeviceState
 
 CONFIG_ENV_KEYS = (
+    "DEYE_REGION",
+    "DEYE_CLIENT_ID",
     "DEYE_USERNAME",
     "DEYE_PASSWORD",
     "DEYE_AUTH_TOKEN",
@@ -64,9 +67,14 @@ async def authenticate(
     username: str,
     password: str,
     auth_token: str | None = None,
+    *,
+    region: DeyeRegion = DeyeRegion.CHINA,
+    client_id: str | None = None,
 ) -> DeyeCloudApi:
     """Authenticate with Deye Cloud API."""
-    api = DeyeCloudApi(session, username, password, auth_token)
+    api = DeyeCloudApi(
+        session, username, password, auth_token, region=region, client_id=client_id
+    )
     if not auth_token:
         await api.authenticate()
     return api
@@ -305,12 +313,17 @@ async def run_cli(
     password: str,
     auth_token: str | None,
     device_id: str | None,
+    *,
+    region: DeyeRegion = DeyeRegion.CHINA,
+    client_id: str | None = None,
 ) -> None:
     """Run the CLI with the given arguments."""
     # Create a single aiohttp session for the entire lifetime of the CLI
     async with aiohttp.ClientSession() as session:
         # Authenticate with Deye Cloud
-        api = await authenticate(session, username, password, auth_token)
+        api = await authenticate(
+            session, username, password, auth_token, region=region, client_id=client_id
+        )
 
         if args.command == "devices":
             await list_devices(api)
@@ -400,7 +413,16 @@ def main() -> None:
 
     # Authentication options
     auth_group = parser.add_argument_group("Authentication")
-    auth_group.add_argument("--username", "-u", help="Deye Cloud username")
+    auth_group.add_argument(
+        "--region",
+        type=DeyeRegion,
+        choices=list(DeyeRegion),
+        help="Account region (default: china)",
+    )
+    auth_group.add_argument("--client-id", help="Stable login client ID override")
+    auth_group.add_argument(
+        "--username", "-u", help="Deye Smart username or Deye Home email"
+    )
     auth_group.add_argument("--password", "-p", help="Deye Cloud password")
     auth_group.add_argument(
         "--token", help="Deye Cloud auth token (if already authenticated)"
@@ -504,6 +526,13 @@ def main() -> None:
     # CLI args > process environment variables > .env file
     env_vars = load_config(args.env_file)
 
+    try:
+        region = args.region or DeyeRegion(
+            env_vars.get("DEYE_REGION", DeyeRegion.CHINA)
+        )
+    except ValueError:
+        parser.error("DEYE_REGION must be china or international")
+    client_id = args.client_id or env_vars.get("DEYE_CLIENT_ID")
     username = args.username or env_vars.get("DEYE_USERNAME")
     password = args.password or env_vars.get("DEYE_PASSWORD")
     auth_token = args.token or env_vars.get("DEYE_AUTH_TOKEN")
@@ -541,6 +570,8 @@ def main() -> None:
             cast(str, password),
             auth_token,
             device_id,
+            region=region,
+            client_id=client_id,
         )
     )
 

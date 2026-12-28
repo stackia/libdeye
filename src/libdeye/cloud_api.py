@@ -11,12 +11,8 @@ from aiohttp import ClientResponse, ClientSession
 from aiohttp.client_exceptions import ClientError
 import jwt
 
-from .const import (
-    COMBO_PROTOCOL_VERSION,
-    DEYE_API_END_USER_ENDPOINT,
-    DEYE_LOGIN_PARAM_APP_ID,
-    DEYE_LOGIN_PARAM_EXTEND,
-)
+from .backend import BACKENDS, DeyeRegion
+from .const import COMBO_PROTOCOL_VERSION
 
 
 class DeyeCloudApiInvalidAuthError(Exception):
@@ -82,7 +78,7 @@ def ensure_valid_response_code(result: DeyeApiResponseEnvelope) -> None:
     try:
         if result["meta"]["code"] != 0:
             raise DeyeCloudApiInvalidAuthError
-    except KeyError as err:
+    except (KeyError, TypeError) as err:
         raise DeyeCloudApiCannotConnectError from err
 
 
@@ -260,8 +256,13 @@ class DeyeCloudApi:
         username: str,
         password: str,
         auth_token: str | None = None,
+        *,
+        region: DeyeRegion = DeyeRegion.CHINA,
+        client_id: str | None = None,
     ) -> None:
-        """Initialize the cloud API client."""
+        """Use an email for Deye Home and a stable optional push client ID."""
+        self._backend = BACKENDS[DeyeRegion(region)]
+        self._client_id = client_id
         self._session = session
         self._username = username
         self._password = password
@@ -276,55 +277,72 @@ class DeyeCloudApi:
     @auth_token.setter
     def auth_token(self, value: str | None) -> None:
         """Set the auth token and decode user_id/_auth_token_exp."""
+        self._auth_token = None
+        self.user_id = None
+        self._auth_token_exp = None
+        if not value:
+            return
+        try:
+            decoded = jwt.decode(value, options={"verify_signature": False})
+            user_id = decoded["enduserid"]
+            expires = int(decoded["exp"])
+        except (
+            jwt.InvalidTokenError,
+            KeyError,
+            TypeError,
+            ValueError,
+            OverflowError,
+        ) as err:
+            raise DeyeCloudApiInvalidAuthError from err
+        if not user_id or not isinstance(user_id, (str, int)):
+            raise DeyeCloudApiInvalidAuthError
         self._auth_token = value
-        if value:
-            try:
-                decoded = jwt.decode(value, options={"verify_signature": False})
-                self.user_id = decoded["enduserid"]
-                self._auth_token_exp = decoded["exp"]
-            except jwt.DecodeError as err:
-                self.user_id = None
-                self._auth_token_exp = None
-                raise DeyeCloudApiInvalidAuthError from err
-        else:
-            self.user_id = None
-            self._auth_token_exp = None
+        self.user_id = str(user_id)
+        self._auth_token_exp = expires
 
     async def authenticate(self) -> None:
         """Authenticate by username/password and set the auth token."""
+        backend = self._backend
+        headers = (
+            {"Content-Type": "application/json; charset=utf-8"}
+            if backend.email_login
+            else {}
+        )
         try:
             response = await self._session.post(
-                f"{DEYE_API_END_USER_ENDPOINT}/login/",
-                json={
-                    "appid": DEYE_LOGIN_PARAM_APP_ID,
-                    "extend": DEYE_LOGIN_PARAM_EXTEND,
-                    "pushtype": "Ali",
-                    "loginname": self._username,
-                    "password": self._password,
-                },
+                f"{backend.endpoint}/{backend.login_path}",
+                json=backend.login_payload(
+                    self._username, self._password, self._client_id
+                ),
+                headers=headers,
+                allow_redirects=False,
             )
             result = await _read_response(response)
-        except ClientError as err:
+        except (ClientError, TimeoutError, ValueError) as err:
             raise DeyeCloudApiCannotConnectError from err
 
         ensure_valid_response_code(result)
+        self.auth_token = self._response_token(result)
 
-        try:
-            token = result["data"]["token"]
-            if token:
-                self.auth_token = token
-                return
-        except KeyError:
-            pass
-        raise DeyeCloudApiInvalidAuthError
+    @staticmethod
+    def _response_token(result: DeyeApiResponseEnvelope) -> str:
+        """Require a non-empty token from successful authentication responses."""
+        data = result.get("data")
+        token = data.get("token") if isinstance(data, dict) else None
+        if not isinstance(token, str) or not token:
+            raise DeyeCloudApiInvalidAuthError
+        return token
 
-    async def refresh_token_if_near_expiry(self, force: bool = False) -> None:
+    async def refresh_token_if_near_expiry(
+        self, force: bool = False, *, allow_relogin: bool = True
+    ) -> None:
         """Refresh the auth token when it is close to expiry.
 
         This is automatically called for each API call.
 
         Args:
             force: If True, refresh the token regardless of expiry time.
+            allow_relogin: Retry rejected refreshes with a password login.
         """
         if self._auth_token_exp is None:
             raise DeyeCloudApiInvalidAuthError
@@ -332,33 +350,30 @@ class DeyeCloudApi:
         if not force and self._auth_token_exp - time.time() > 24 * 60 * 60:
             return
 
+        url = f"{self._backend.endpoint}/refreshToken/"
+        payload = {"token": self.auth_token}
         try:
-            response = await self._session.post(
-                f"{DEYE_API_END_USER_ENDPOINT}/refreshToken/",
-                json={"token": self.auth_token},
-            )
+            if self._backend.form_refresh:
+                response = await self._session.post(
+                    url, data=payload, allow_redirects=False
+                )
+            else:
+                response = await self._session.post(
+                    url, json=payload, allow_redirects=False
+                )
             result = await _read_response(response)
-        except ClientError as err:
+        except (ClientError, TimeoutError, ValueError) as err:
             raise DeyeCloudApiCannotConnectError from err
 
         try:
             ensure_valid_response_code(result)
-            token = result["data"]["token"]
-            if token:
-                self.auth_token = token
-                if self.on_auth_token_refreshed:
-                    self.on_auth_token_refreshed(token)
+            self.auth_token = self._response_token(result)
         except DeyeCloudApiInvalidAuthError:
+            if not allow_relogin or not self._username or not self._password:
+                raise
             await self.authenticate()
-            if self.auth_token and self.on_auth_token_refreshed:
-                self.on_auth_token_refreshed(self.auth_token)
-            return
-        except KeyError:
-            pass
-        else:
-            return
-
-        raise DeyeCloudApiInvalidAuthError
+        if self.auth_token and self.on_auth_token_refreshed:
+            self.on_auth_token_refreshed(self.auth_token)
 
     async def _make_authenticated_request(
         self, method: str, endpoint: str, **kwargs: Any
@@ -381,18 +396,19 @@ class DeyeCloudApi:
             headers["Authorization"] = f"JWT {self.auth_token}"
             kwargs["headers"] = headers
 
-        url = f"{DEYE_API_END_USER_ENDPOINT}/{endpoint}"
+        url = f"{self._backend.endpoint}/{endpoint}"
+
+        if method.lower() not in {"get", "post"}:
+            raise ValueError(f"Unsupported HTTP method: {method}")
 
         try:
             if method.lower() == "get":
                 response = await self._session.get(url, **kwargs)
-            elif method.lower() == "post":
-                response = await self._session.post(url, **kwargs)
             else:
-                raise ValueError(f"Unsupported HTTP method: {method}")
+                response = await self._session.post(url, **kwargs)
 
             result = await _read_response(response)
-        except ClientError as err:
+        except (ClientError, TimeoutError, ValueError) as err:
             raise DeyeCloudApiCannotConnectError from err
 
         ensure_valid_response_code(result)
@@ -401,6 +417,8 @@ class DeyeCloudApi:
     async def get_device_list(self) -> list[DeyeApiResponseDeviceInfo]:
         """Get all connected devices for current user."""
         result = await self._make_authenticated_request("get", "deviceList/?app=new")
+        if not isinstance(result.get("data"), list):
+            raise DeyeCloudApiCannotConnectError
         return cast(list[DeyeApiResponseDeviceInfo], result["data"])
 
     async def get_product_list(self) -> list[DeyeApiResponseProductType]:
