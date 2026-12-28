@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 from enum import IntEnum
+from http import HTTPStatus
 import random
 import time
 from typing import Any, NotRequired, TypedDict, cast
@@ -291,6 +292,10 @@ class DeyeCloudApi:
                     "password": self._password,
                 },
             )
+            # A rate limit is a transport failure, not an invalid account.
+            # Preserve the HTTP status and Retry-After in ClientResponseError.
+            if response.status == HTTPStatus.TOO_MANY_REQUESTS:
+                response.raise_for_status()
             result: DeyeApiResponseEnvelope = await response.json()
         except ClientError as err:
             raise DeyeCloudApiCannotConnectError from err
@@ -325,6 +330,10 @@ class DeyeCloudApi:
                 f"{DEYE_API_END_USER_ENDPOINT}/refreshToken/",
                 json={"token": self.auth_token},
             )
+            # A rate limit is a transport failure, not an invalid account.
+            # Preserve the HTTP status and Retry-After in ClientResponseError.
+            if response.status == HTTPStatus.TOO_MANY_REQUESTS:
+                response.raise_for_status()
             result: DeyeApiResponseEnvelope = await response.json()
         except ClientError as err:
             raise DeyeCloudApiCannotConnectError from err
@@ -379,6 +388,10 @@ class DeyeCloudApi:
             else:
                 raise ValueError(f"Unsupported HTTP method: {method}")
 
+            # A rate limit is a transport failure, not an invalid account.
+            # Preserve the HTTP status and Retry-After in ClientResponseError.
+            if response.status == HTTPStatus.TOO_MANY_REQUESTS:
+                response.raise_for_status()
             result: DeyeApiResponseEnvelope = await response.json()
         except ClientError as err:
             raise DeyeCloudApiCannotConnectError from err

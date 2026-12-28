@@ -1,11 +1,11 @@
 """Tests for the Deye Cloud API module."""
 
-from collections.abc import AsyncGenerator, Generator
+from collections.abc import AsyncGenerator, Awaitable, Generator
 import re
 import time
 from unittest.mock import MagicMock, patch
 
-from aiohttp import ClientError, ClientSession
+from aiohttp import ClientError, ClientResponseError, ClientSession
 from aioresponses import aioresponses
 import jwt
 import pytest
@@ -787,3 +787,50 @@ async def test_refresh_token_connection_error(
         # Should raise DeyeCloudApiCannotConnectError
         with pytest.raises(DeyeCloudApiCannotConnectError):
             await api_client.refresh_token_if_near_expiry()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["login", "refresh", "device_list"])
+async def test_http_rate_limit_preserves_response_metadata(
+    api_client: DeyeCloudApi, mock_aioresponse: aioresponses, operation: str
+) -> None:
+    """A real HTTP 429 must not be treated as invalid auth."""
+    token = jwt.encode(
+        {"enduserid": "test_user_id", "exp": int(time.time()) + 86400 * 30},
+        "secret",
+        algorithm="HS256",
+    )
+    api_client.auth_token = token
+    endpoint = {
+        "login": "login/",
+        "refresh": "refreshToken/",
+        "device_list": "deviceList/?app=new",
+    }[operation]
+    url = f"{DEYE_API_END_USER_ENDPOINT}/{endpoint}"
+    register = (
+        mock_aioresponse.get if operation == "device_list" else mock_aioresponse.post
+    )
+    register(
+        url,
+        status=429,
+        headers={"Retry-After": "300"},
+        payload={"meta": {"code": 429, "message": "Too Many Requests"}},
+    )
+
+    request: Awaitable[object]
+    if operation == "login":
+        request = api_client.authenticate()
+    elif operation == "refresh":
+        request = api_client.refresh_token_if_near_expiry(force=True)
+    else:
+        request = api_client.get_device_list()
+
+    with pytest.raises(DeyeCloudApiCannotConnectError) as exc_info:
+        await request
+
+    cause = exc_info.value.__cause__
+    assert isinstance(cause, ClientResponseError)
+    assert cause.status == 429
+    assert cause.headers is not None
+    assert cause.headers["Retry-After"] == "300"
+    assert api_client.auth_token == token
